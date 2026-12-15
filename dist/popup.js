@@ -1,6 +1,7 @@
 import { SCROLL_CONFIG, POPUP_CONFIG, AI_DEFAULTS, CACHE_CONFIG, ANALYSIS_DEPTHS, LOCAL_PRESETS, EARLY_SUMMARY } from './config.js';
 import { encryptApiKey, decryptApiKey } from './crypto.js';
 import { parseReviewDate } from './summarize.js';
+import { markUsed } from './uninstall.js';
 import { ON_DEVICE_DETAIL, abortBuiltin, builtinSupported, checkBuiltin, describeBuiltinError, startBuiltinSession, summarizeBuiltin, } from './builtin.js';
 // ─── DOM helpers ──────────────────────────────────────────────────────────────
 function $(selector) {
@@ -1675,6 +1676,7 @@ async function runAnalyze(forceFresh = false) {
     const timestamp = Date.now();
     await setCachedResult(currentTabUrl, settings, result);
     runSettled = true;
+    void markUsed();
     showHomeResult({ result, timestamp });
 }
 function showError(message, opts) {
