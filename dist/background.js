@@ -1,4 +1,5 @@
-import { AI_DEFAULTS, PROMPT_BUDGET, SITE } from './config.js';
+import { AI_DEFAULTS, PROMPT_BUDGET } from './config.js';
+import { recordInstall, refreshUninstallUrl } from './uninstall.js';
 import { buildPrompt, buildResult, computeAvg, filterReviews, isLocalProvider, localParams, parseAIResponse, selectReviewsForPrompt, withRetry, } from './summarize.js';
 /** Ollama base URL for this request — user-configurable, trailing slashes stripped. */
 function ollamaBase(settings) {
@@ -401,20 +402,16 @@ async function summarize(reviews, placeName, settings, googleRating, googleRevie
 }
 // ─── Uninstall survey ────────────────────────────────────────────────────────
 /**
- * Chrome opens this URL when the extension is removed. Only the version travels
- * in it, and the extension itself sends nothing. Set on install and on every
- * update, so the version stays current; Chrome persists it between runs.
+ * Chrome opens this URL when the extension is removed. It carries the version,
+ * a rough install-age bucket and whether a summary ever succeeded; unknown
+ * values are omitted, and the extension itself sends nothing.
+ *
+ * Refreshed on every service-worker start so the age bucket stays current, and
+ * again after an install or an update.
  */
-chrome.runtime.onInstalled.addListener(() => {
-    try {
-        const version = encodeURIComponent(chrome.runtime.getManifest().version);
-        chrome.runtime.setUninstallURL(`${SITE.UNINSTALL_SURVEY}?v=${version}`).catch((err) => {
-            console.warn('[Review Atlas] Could not set the uninstall URL:', err);
-        });
-    }
-    catch (err) {
-        console.warn('[Review Atlas] Could not set the uninstall URL:', err);
-    }
+void refreshUninstallUrl();
+chrome.runtime.onInstalled.addListener((details) => {
+    void recordInstall(details.reason);
 });
 // ─── Message listener ─────────────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
