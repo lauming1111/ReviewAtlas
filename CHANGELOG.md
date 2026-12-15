@@ -9,6 +9,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **The uninstall survey page now counts that it was opened, anonymously.** Opening it once records only the extension version, a rough install-age range, whether a summary ever worked and the day. Server-side failures are counted the same way, so a broken page shows up instead of vanishing, and nothing on screen changes
+
+### Changed
+- **The uninstall address carries two more facts.** Chrome opens the survey with the version, an install-age range (under a day, 1–7 days, 8–30 days, over 30 days) and whether a summary ever worked; unknown values are left out. The extension still sends nothing by itself
+- **The privacy policy changed.** The "Uninstall survey" section now describes the two extra facts in the address and the anonymous count of page opens
+
 ---
 
 ## [1.7.0] — 2026-12-15
@@ -31,7 +38,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## [1.6.0] — 2026-11-17
 
 ### Added
-- **An optional survey when you remove the extension.** Chrome opens a short page on the project site asking what made you remove it. Every question is optional, nothing is sent unless you press Send, and the extension itself still sends nothing. The address Chrome opens carries only the version number. Answers go to a small endpoint we run on Cloudflare, which stores the reasons, your note, the version and the date, and no IP address, email or identifier
+- **An optional survey when you remove the extension.** Chrome opens a short page on the project site asking what made you remove it. Every question is optional, nothing is sent unless you press Send, and the extension itself still sends nothing. At that release, the address Chrome opened carried the version number and nothing else. Answers go to a small endpoint we run on Cloudflare, which stores the reasons, your note, the version and the date, and no IP address, email or identifier
 
 ### Changed
 - **The privacy policy changed.** Its claim that there is nowhere for data to be sent now covers the extension only, and a new "Uninstall survey" section describes what the survey page stores

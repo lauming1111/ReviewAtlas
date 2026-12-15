@@ -151,10 +151,12 @@ The extension has no server of its own. Review text goes only to the AI you pick
 with the Built-in model.
 
 When you remove the extension, Chrome opens a short, optional survey page
-(`docs/uninstall.html`). The address carries only the extension version. Nothing is sent
-unless you press **Send**. Then the page posts your chosen reasons, your note and the version
-to a small Cloudflare Worker ([`survey-worker/`](./survey-worker)), which stores them with the
-date only. Your IP address, email and any identifier are never stored. The full detail is in the
+(`docs/uninstall.html`). The address carries the extension version, an install-age range and
+whether a summary ever worked; unknown values are left out. Opening the page is counted once,
+and nothing else is sent unless you press **Send**. Then the page posts your chosen reasons,
+your note, the version and those two facts to a small Cloudflare Worker
+([`survey-worker/`](./survey-worker)), which stores them with the date only. Your IP address,
+email and any identifier are never stored. The full detail is in the
 [privacy policy](https://lauming1111.github.io/ReviewAtlas/privacy.html#uninstall-survey).
 
 For bugs and ideas, [open a GitHub issue](https://github.com/lauming1111/ReviewAtlas/issues).

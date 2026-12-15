@@ -28,7 +28,7 @@
 <article class="prose" style="padding:44px 0">
 
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated 17 November 2026 · Applies to the Review Atlas Chrome extension, version 1.7.0.</p>
+  <p class="updated">Last updated 15 December 2026 · Applies to the Review Atlas Chrome extension, version 1.7.0.</p>
 
   <div class="callout good" style="margin-top:26px">
     <p><strong>The short version.</strong> The extension has no server of ours, and nothing
@@ -133,7 +133,7 @@
     <li>No tracking, no advertising, no fingerprinting, no cookies</li>
     <li>No accounts, no sign-in, no email collection</li>
     <li>No crash or error reporting sent anywhere</li>
-    <li>No selling or sharing of data — the extension puts no data of yours in our hands, and the optional <a href="#uninstall-survey">uninstall survey</a> stores only what you choose to send</li>
+    <li>No selling or sharing of data — the extension puts no data of yours in our hands, and the optional <a href="#uninstall-survey">uninstall survey</a> stores only what you choose to send, plus an anonymous count of page opens</li>
   </ul>
   <p>
     The extension's own interface makes <strong>no third-party requests at all</strong>.
@@ -158,11 +158,14 @@
   <h2 id="uninstall-survey">Uninstall survey</h2>
   <p>
     When you remove the extension, Chrome opens a short survey page on this site. The address it
-    opens carries only the extension's version number. The extension itself still sends nothing.
+    opens carries the extension's version number and, from version 1.6.1, two rough facts: how long
+    the extension was installed (a range: under a day, 1–7 days, 8–30 days, over 30 days) and whether
+    it ever produced a summary. The page counts that it was opened, once per visit, with only those
+    details and the day. The extension itself still sends nothing.
   </p>
   <ul>
-    <li><strong>Answering is optional.</strong> Nothing is sent unless you press <em>Send</em>. You can close the page.</li>
-    <li><strong>What is stored:</strong> the reasons you picked, the note you wrote, the extension's version and the date (the day, not the time).</li>
+    <li><strong>Answering is optional.</strong> Your reasons and note are sent only if you press <em>Send</em>, and you can close the page. Opening it sends only the anonymous open count described above.</li>
+    <li><strong>What is stored:</strong> the reasons you picked, the note you wrote, the extension's version, the install-age range, whether a summary ever worked and the date (the day, not the time).</li>
     <li><strong>What is not stored:</strong> your IP address, your email address, or any identifier. Please leave names, emails and API keys out of the note.</li>
     <li><strong>Where it goes:</strong> to a small endpoint we run on Cloudflare. The answers are used only to improve the extension.</li>
   </ul>
