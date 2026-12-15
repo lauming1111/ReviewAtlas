@@ -181,9 +181,10 @@ Settings > Built-in > Check availability tells which applies. Temporary key on r
 
 The block above is at the 500-character limit, so this line is not part of it. Say it in the
 review message or the privacy justification instead: the extension sets an uninstall URL
-(`chrome.runtime.setUninstallURL`) to an optional survey page on the project site, with only the
-version number in the URL. The extension sends nothing; the page sends answers only if the user
-presses Send. No extra permission is needed.
+(`chrome.runtime.setUninstallURL`) to an optional survey page on the project site, with the
+version number, an install-age range and whether a summary ever worked in the URL (unknown
+values are omitted). The extension sends nothing; the page counts that it was opened once per
+visit and sends answers only if the user presses Send. No extra permission is needed.
 
 ---
 
