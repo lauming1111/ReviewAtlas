@@ -32,6 +32,15 @@ export const POPUP_CONFIG = {
     /** How often (ms) the popup polls the tab for the live review count */
     PROGRESS_POLL_MS: 800,
 };
+// ─── Early summary ───────────────────────────────────────────────────────────
+export const EARLY_SUMMARY = {
+    /** Collected-review counts at which an early summary starts, in order */
+    CHECKPOINTS: [15, 100, 175, 250, 500, 750, 1000],
+    /** After the last checkpoint, one more every this many reviews */
+    THEN_EVERY: 300,
+    /** Skip an early summary when fewer than this many reviews are still to come */
+    MIN_REMAINING: 30,
+};
 // ─── Cache ────────────────────────────────────────────────────────────────────
 export const CACHE_CONFIG = {
     /** How long a cached summary or review set stays valid */

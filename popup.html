@@ -132,6 +132,7 @@
     @media (prefers-reduced-motion: reduce) {
       .screen { animation: none; }
       .spinner { animation-duration: 2.4s; }
+      .refine-spinner { animation-duration: 2.4s; }
       .step.step-active .step-dot { animation: none; }
     }
 
@@ -610,6 +611,7 @@
     /* 0.8 is the lowest opacity that still clears AA (4.88:1) for this
        informational "Waiting…" text — 0.4 measured 2.10:1. */
     .step.step-pending .step-detail { opacity: 0.8; }
+    .step.step-active .step-detail { color: var(--accent-text); }
 
     /* ── Result ── */
     .result-screen {
@@ -722,14 +724,29 @@
     }
 
     .staff-chip {
+      font: inherit;
+      cursor: pointer;
       background: rgba(251, 191, 36, 0.12);
-      border: 1px solid rgba(251, 191, 36, 0.35);
+      border: 1px solid transparent;
       color: var(--neutral);
       border-radius: 20px;
       padding: 3px 10px;
       font-size: 11.5px;
       font-weight: 600;
     }
+
+    .staff-chip[aria-expanded="true"] { border-color: var(--neutral); }
+
+    .staff-detail {
+      background: var(--surface2);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      margin-top: 8px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .staff-detail .staff-when { color: var(--text-muted); font-size: 11.5px; }
 
     .result-warning {
       background: rgba(251, 191, 36, 0.1);
@@ -741,6 +758,36 @@
       border-radius: var(--radius-sm);
       margin-bottom: 14px;
     }
+
+    /* The result is already usable while the scrape runs on — same shape as the
+       warning above, but in the accent colour because nothing is wrong. */
+    .refine-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      background: rgba(108, 99, 255, 0.1);
+      color: var(--accent-text);
+      font-size: 11.5px;
+      line-height: 1.5;
+      padding: 10px 20px;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .refine-spinner {
+      width: 12px; height: 12px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+      margin-top: 3px;
+    }
+    .refine-copy { flex: 1; min-width: 0; }
+    .refine-title { font-weight: 600; }
+    .refine-sub { opacity: 0.8; }
+    .refine-actions { margin-top: 6px; }
+    .refine-actions #refine-stop-btn { white-space: nowrap; }
 
     /* ── Settings actions ── */
     .settings-actions { display: flex; flex-direction: column; gap: 8px; }
@@ -1326,6 +1373,16 @@
         <input type="number" id="review-count-input" min="10" max="10000" step="100" value="1000" />
         <p class="field-hint" id="review-count-hint">Upper limit on how many reviews to collect.</p>
       </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="early-summary" checked />
+        <span>Early summary while collecting</span>
+      </label>
+      <p class="field-hint" style="margin:0;">
+        Shows a summary after the first 15 reviews and refreshes it at 100,
+        175, 250, 500, 750 and 1,000 reviews, then every 300 more.
+        Each refresh is one extra AI request.
+      </p>
     </section>
 
     <!-- ═══ Card 3 — Analysis ═══ -->
@@ -1453,6 +1510,18 @@
       <div id="staff-section" hidden>
         <div class="section-title staff-title" style="margin-top:12px;">★ Frequently mentioned staff</div>
         <div class="themes-row" data-field="staff"></div>
+        <div class="staff-detail" data-field="staff-detail" hidden></div>
+      </div>
+    </div>
+
+    <div class="refine-banner" id="refine-banner" hidden>
+      <span class="refine-spinner" aria-hidden="true"></span>
+      <div class="refine-copy">
+        <div class="refine-title" id="refine-title" role="status" aria-live="polite"></div>
+        <div class="refine-sub" id="refine-sub"></div>
+        <div class="refine-actions">
+          <button class="icon-btn" id="refine-stop-btn">⚡ Finish now</button>
+        </div>
       </div>
     </div>
 

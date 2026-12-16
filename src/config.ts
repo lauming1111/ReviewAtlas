@@ -44,6 +44,17 @@ export const POPUP_CONFIG = {
   PROGRESS_POLL_MS: 800,
 } as const;
 
+// ─── Early summary ───────────────────────────────────────────────────────────
+
+export const EARLY_SUMMARY = {
+  /** Collected-review counts at which an early summary starts, in order */
+  CHECKPOINTS: [15, 100, 175, 250, 500, 750, 1000],
+  /** After the last checkpoint, one more every this many reviews */
+  THEN_EVERY: 300,
+  /** Skip an early summary when fewer than this many reviews are still to come */
+  MIN_REMAINING: 30,
+} as const;
+
 // ─── Cache ────────────────────────────────────────────────────────────────────
 
 export const CACHE_CONFIG = {

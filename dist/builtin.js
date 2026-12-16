@@ -155,7 +155,15 @@ export const SUMMARY_SCHEMA = {
         cons: stringList,
         topThemes: stringList,
         overallSentiment: { type: 'string', enum: [...SENTIMENTS] },
-        notableStaff: stringList,
+        notableStaff: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: { name: { type: 'string' }, reason: { type: 'string' } },
+                required: ['name', 'reason'],
+                additionalProperties: false,
+            },
+        },
     },
     required: ['summary', 'pros', 'cons', 'topThemes', 'overallSentiment', 'notableStaff'],
     additionalProperties: false,

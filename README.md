@@ -20,7 +20,8 @@ cloud provider (OpenAI, Anthropic Claude, Google Gemini, Groq, xAI Grok) if you 
 
 - **Instant place info** — opens to place name, rating, review count, address, and phone with no delay
 - **Auto-scroll** — automatically scrolls the reviews panel to collect up to 1,000 reviews (adjustable)
-- **AI summary** — returns pros, cons, top themes, overall sentiment, and frequently mentioned staff
+- **AI summary** — returns pros, cons, top themes, overall sentiment, and frequently mentioned staff (why each is mentioned, in how many reviews, and over what period)
+- **Early summary** — a first summary after 15 reviews, refreshed at 100, 175, 250, 500, 750 and 1,000 reviews and then every 300, while collection continues; the full summary replaces it at the end (can be turned off)
 - **No setup on capable computers** — the Built-in provider uses Chrome's on-device model: no server, no API key, and the reviews never leave the device. Chrome downloads the model once, while the first analysis collects reviews
 - **Bring your own model** — Ollama or any OpenAI-compatible local server (LM Studio, llama.cpp, Jan, vLLM, KoboldCpp, LocalAI, text-generation-webui), with one-click endpoint presets, a model picker read from the server itself, and full sampling control
 - **Cloud providers too** — OpenAI, Anthropic Claude, Google Gemini, Groq, xAI Grok
@@ -112,7 +113,7 @@ This compiles TypeScript and copies the output to `review-atlas-extension/`.
 1. Navigate to a business page on **Google Maps** (`google.com/maps` or `maps.google.com`)
 2. Click the **Review Atlas** extension icon
 3. The popup shows the place name, rating, and total review count
-4. Click **Analyze Reviews** — the extension scrolls through reviews automatically, then sends them to your chosen AI
+4. Click **Analyze Reviews** — the extension scrolls through reviews automatically; a first summary appears after 15 reviews and is refreshed while the rest load, then replaced by the full summary
 5. View the summary, pros, cons, top themes, and frequently mentioned staff
 6. Reopen the popup within 24 hours to load the cached result instantly
 
