@@ -11,6 +11,18 @@ export type Sentiment = typeof SENTIMENTS[number];
 
 export type AnalysisDepth = 'quick' | 'balanced' | 'thorough';
 
+/** A staff member reviewers name, with what they say and when. */
+export interface StaffMention {
+  name: string;
+  /** Short phrase from the AI: what reviewers say about this person. */
+  reason?: string;
+  /** Collected reviews whose text names this person (computed, not from the AI). */
+  mentions?: number;
+  /** Oldest / newest parseable date among those reviews, epoch ms (computed). */
+  oldestMs?: number;
+  newestMs?: number;
+}
+
 export interface SummaryResult {
   placeName: string;
   overallSentiment: Sentiment;
@@ -20,8 +32,8 @@ export interface SummaryResult {
   cons: string[];
   summary: string;
   topThemes: string[];
-  /** Staff/employee first names mentioned by name in multiple reviews. */
-  notableStaff: string[];
+  /** Staff named by reviewers, with the AI's reason and computed mention stats. */
+  notableStaff: StaffMention[];
   /** How many reviews were actually serialized into the prompt. */
   analyzedCount?: number;
   /** How many reviews were collected and matched the scope before sampling. */
@@ -96,6 +108,11 @@ export interface ReviewSettings {
    * request outright, so this can be turned off.
    */
   customSendExtraParams?: boolean;
+  /**
+   * Show a quick summary of the first reviews while the rest load; costs one
+   * extra AI call.
+   */
+  earlySummary?: boolean;
 }
 
 /**
@@ -128,11 +145,13 @@ export type MessageType =
   | { type: 'GET_BASIC_INFO' }
   | { type: 'BASIC_INFO'; payload: { placeName: string; googleRating?: number; googleReviewCount?: number; category?: string; address?: string; phone?: string } }
   | { type: 'GET_REVIEWS'; maxReviews?: number; scrollConfig?: ScrollConfig; sortBy?: ReviewSort }
-  | { type: 'REVIEWS_DATA'; payload: { reviews: Review[]; placeName: string; googleRating?: number; googleReviewCount?: number } }
+  | { type: 'REVIEWS_DATA'; payload: { reviews: Review[]; placeName: string; googleRating?: number; googleReviewCount?: number; /** True when the scroll ended on its own (no new reviews, Google's count reached, or the maxReviews ceiling), false when the user stopped it. */ complete: boolean } }
   | { type: 'SUMMARIZE'; payload: { reviews: Review[]; placeName: string; settings: ReviewSettings; googleRating?: number; googleReviewCount?: number } }
   | { type: 'SUMMARY_RESULT'; payload: SummaryResult }
   | { type: 'GET_PROGRESS' }
-  | { type: 'PROGRESS'; payload: { count: number } }
+  | { type: 'PROGRESS'; payload: { count: number; target?: number } }
+  | { type: 'GET_PARTIAL_REVIEWS' }
+  | { type: 'PARTIAL_REVIEWS'; payload: { reviews: Review[]; placeName: string; googleRating?: number; googleReviewCount?: number } }
   | { type: 'STOP_REVIEWS' }
   | { type: 'ERROR'; payload: string }
   | { type: 'NO_REVIEWS' }

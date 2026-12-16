@@ -26,9 +26,10 @@ export function parseReviewDate(dateStr) {
     if (!dateStr)
         return null;
     const trimmed = dateStr.trim().toLowerCase();
-    const agoMatch = trimmed.match(/(\d+)\s*(minute|hour|day|week|month|year)s?\s*ago/);
+    const agoMatch = trimmed.match(/(\d+|an?)\s*(minute|hour|day|week|month|year)s?\s*ago/);
     if (agoMatch) {
-        const amount = Number(agoMatch[1]);
+        const rawAmount = agoMatch[1];
+        const amount = rawAmount === 'a' || rawAmount === 'an' ? 1 : Number(rawAmount);
         const unit = agoMatch[2];
         const d = new Date();
         switch (unit) {
@@ -255,14 +256,14 @@ Respond ONLY with a valid JSON object (no markdown, no preamble) in this exact s
   "cons": ["specific negative point 1", "specific negative point 2", "...up to 6"],
   "topThemes": ["theme1", "theme2", "theme3"],
   "overallSentiment": "positive" | "neutral" | "negative" | "mixed",
-  "notableStaff": ["FirstName", "..."]
+  "notableStaff": [{"name": "FirstName", "reason": "what reviewers say about them"}]
 }
 
 Rules:
 - pros and cons must be specific, actionable insights drawn from actual review content
 - topThemes are 1–3 word topics that appear most often (e.g. "parking", "wait times", "staff")
 - overallSentiment reflects the general tone across all reviews
-- notableStaff: list only the first names (or full names) of EMPLOYEES or STAFF of "${placeName}" who are praised or mentioned by name in at least 2 different reviews; DO NOT include the names of customers or reviewers (i.e. the people who wrote the reviews), DO NOT include business names, brand names, platforms, or services; if no staff members can be clearly identified return []
+- notableStaff: list only the first names (or full names) of EMPLOYEES or STAFF of "${placeName}" who are praised or mentioned by name in at least 2 different reviews; DO NOT include the names of customers or reviewers (i.e. the people who wrote the reviews), DO NOT include business names, brand names, platforms, or services; if no staff members can be clearly identified return []; each item has "name" and "reason"; "reason" is one short phrase (max 12 words) saying what reviewers praise or criticise about that person, written in the output language
 - overallSentiment MUST be exactly one of: positive, neutral, negative, mixed
 ${languageRule(outputLanguage)}
 - Be concise but informative`;
@@ -291,6 +292,39 @@ export function toSentiment(raw) {
     }
     return 'mixed';
 }
+/**
+ * Normalise the model's notableStaff field. Older/other models may emit bare
+ * strings or malformed items; keep only named entries and a short reason.
+ */
+export function toStaffMentions(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const out = [];
+    for (const item of raw) {
+        if (typeof item === 'string') {
+            const name = item.trim();
+            if (name)
+                out.push({ name });
+            continue;
+        }
+        if (!item || typeof item !== 'object')
+            continue;
+        const obj = item;
+        if (typeof obj.name !== 'string')
+            continue;
+        const name = obj.name.trim();
+        if (!name)
+            continue;
+        const mention = { name };
+        if (typeof obj.reason === 'string') {
+            const reason = obj.reason.trim();
+            if (reason)
+                mention.reason = reason.slice(0, 120);
+        }
+        out.push(mention);
+    }
+    return out;
+}
 export function buildResult(parsed, placeName, avgRating, totalReviews, analyzedCount, collectedCount, dateParseWarning, providerNotice) {
     return {
         placeName,
@@ -301,7 +335,7 @@ export function buildResult(parsed, placeName, avgRating, totalReviews, analyzed
         cons: parsed.cons ?? [],
         summary: parsed.summary ?? '',
         topThemes: parsed.topThemes ?? [],
-        notableStaff: parsed.notableStaff ?? [],
+        notableStaff: toStaffMentions(parsed.notableStaff),
         analyzedCount,
         collectedCount,
         ...(dateParseWarning && { dateParseWarning }),

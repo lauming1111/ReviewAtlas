@@ -19,8 +19,35 @@ function getReviewCards(): Element[] {
   );
 }
 
-// If reviews tab isn't open yet, find and click it
+// If reviews tab isn't open yet, find and click it.
+// On Maps, the Overview tab renders a few review snippets that also carry
+// [data-review-id], so "cards exist" is not enough to know the Reviews list is
+// open: check the Reviews tab itself and wait for cards inside its panel.
 async function ensureReviewsTabOpen(tabOpenWaitMs: number): Promise<void> {
+  const reviewsTab = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'))
+    .find((tab) => /^reviews\b/.test(tabLabel(tab)));
+
+  if (reviewsTab) {
+    if (reviewsTab.getAttribute('aria-selected') === 'true') return;
+
+    const before = new Set(getReviewCards());
+    reviewsTab.click();
+    console.log('[Review Atlas] Switched to the Reviews tab, waiting for cards…');
+    const deadline = Date.now() + tabOpenWaitMs;
+    for (;;) {
+      const cards = getReviewCards();
+      const hasNewCard = cards.some((card) => !before.has(card));
+      const oldCardsGone = Array.from(before).every((card) => !card.isConnected);
+      if (
+        hasNewCard &&
+        oldCardsGone &&
+        reviewsTab.getAttribute('aria-selected') === 'true'
+      ) return;
+      if (Date.now() >= deadline) return;
+      await sleep(150);
+    }
+  }
+
   if (getReviewCards().length > 0) return;
 
   const allButtons = Array.from(document.querySelectorAll<HTMLElement>('button, [role="tab"]'));
@@ -425,7 +452,9 @@ const overviewInfoCache = new Map<
 /** The overviewInfoCache key for the place in the URL, if the URL names one. */
 function placeCacheKey(): string | undefined {
   const placeSlug = location.pathname.match(/\/place\/([^/]+)/)?.[1];
-  const featureId = location.href.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i)?.[1];
+  // The LAST !1s0x…:0x… is the place on screen; an earlier one may be a
+  // previously opened place carried along in the data blob.
+  const featureId = [...location.href.matchAll(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/gi)].pop()?.[1];
   return placeSlug && featureId ? `${placeSlug}|${featureId}` : undefined;
 }
 
@@ -508,6 +537,15 @@ async function scrapeBasicInfo(): Promise<{ placeName: string; googleRating?: nu
 let progressCount = 0;
 let shouldStop = false;
 
+/**
+ * The collection currently running, kept by reference so GET_PARTIAL_REVIEWS
+ * can hand the popup what has been collected so far without waiting for the
+ * scroll to finish. Null between runs.
+ */
+let runningReviews: Review[] | null = null;
+let runningMaxReviews: number | null = null;
+let runningAggregate: { googleRating: number | null; googleReviewCount: number | null } | null = null;
+
 const DEFAULT_SCROLL_CONFIG: ScrollConfig = {
   tabOpenWaitMs: 1500,
   pollIntervalMs: 300,
@@ -520,7 +558,7 @@ async function scrollAndScrapeReviews(
   maxReviews: number,
   cfg: ScrollConfig = DEFAULT_SCROLL_CONFIG,
   sortBy: ReviewSort = 'relevance'
-): Promise<{ reviews: Review[]; placeName: string; googleRating?: number; googleReviewCount?: number }> {
+): Promise<{ reviews: Review[]; placeName: string; googleRating?: number; googleReviewCount?: number; complete: boolean }> {
   await ensureReviewsTabOpen(cfg.tabOpenWaitMs);
 
   // Must happen BEFORE any collection — changing the sort rebuilds the list.
@@ -531,11 +569,12 @@ async function scrollAndScrapeReviews(
   const initialCards = getReviewCards();
   if (initialCards.length === 0) {
     console.log('[Review Atlas] No review cards found after tab open attempt');
-    return { reviews: [], placeName: scrapePlaceName() };
+    return { reviews: [], placeName: scrapePlaceName(), complete: true };
   }
 
-  // Resolve the scrollable review panel once and reuse it every round.
-  const panel = findScrollContainer(initialCards[0]);
+  // Resolve the scrollable review panel and reuse it every round, re-resolving
+  // if Maps swaps containers (e.g. after opening the Reviews tab).
+  let panel = findScrollContainer(initialCards[0]);
   console.log(`[Review Atlas] Scroll container: ${panel ? panel.className || '<unnamed>' : 'not found — using fallback'}`);
 
   // Scrape the aggregate rating up front so the loop knows its target count.
@@ -549,6 +588,12 @@ async function scrollAndScrapeReviews(
   const seenKeys = new Set<string>();
   const allReviews: Review[] = [];
   let lastCard: Element | null = null;
+
+  // Published for the popup's progress poll and early summary. allReviews is
+  // the same array collectNew pushes into, so a partial read sees it grow.
+  runningReviews = allReviews;
+  runningMaxReviews = maxReviews;
+  runningAggregate = aggregate;
 
   function collectNew(): number {
     let added = 0;
@@ -598,7 +643,13 @@ async function scrollAndScrapeReviews(
       break;
     }
 
-    if (lastCard) scrollReviewsPanel(lastCard, panel);
+    if (lastCard) {
+      if (!panel || !panel.isConnected || !panel.contains(lastCard)) {
+        panel = findScrollContainer(lastCard);
+        console.log(`[Review Atlas] Scroll container changed: ${panel ? panel.className || '<unnamed>' : 'not found — using fallback'}`);
+      }
+      scrollReviewsPanel(lastCard, panel);
+    }
 
     const added = await pollForNewReviews(cfg.scrollWaitMs, cfg.pollIntervalMs);
     console.log(`[Review Atlas] Scroll: ${allReviews.length} unique reviews (${added} new this round)`);
@@ -630,6 +681,7 @@ async function scrollAndScrapeReviews(
     placeName: scrapePlaceName(),
     ...(googleRating !== null && { googleRating }),
     ...(googleReviewCount !== null && { googleReviewCount }),
+    complete: !shouldStop,
   };
 }
 
@@ -643,7 +695,35 @@ chrome.runtime.onMessage.addListener((message: MessageType, _sender, sendRespons
   }
 
   if (message.type === 'GET_PROGRESS') {
-    sendResponse({ type: 'PROGRESS', payload: { count: progressCount } } satisfies MessageType);
+    // target is how many reviews this run will collect at most — the popup uses
+    // it to decide whether an early summary of the first batch is worth a call.
+    const target =
+      runningReviews === null ? undefined
+      : runningAggregate?.googleReviewCount != null
+        ? Math.min(runningMaxReviews ?? DEFAULT_MAX_REVIEWS, runningAggregate.googleReviewCount)
+        : (runningMaxReviews ?? DEFAULT_MAX_REVIEWS);
+    sendResponse({
+      type: 'PROGRESS',
+      payload: { count: progressCount, ...(target !== undefined && { target }) },
+    } satisfies MessageType);
+    return true;
+  }
+
+  if (message.type === 'GET_PARTIAL_REVIEWS') {
+    if (!runningReviews || runningReviews.length === 0) {
+      sendResponse({ type: 'NO_REVIEWS' } satisfies MessageType);
+      return true;
+    }
+    const aggregate = runningAggregate;
+    sendResponse({
+      type: 'PARTIAL_REVIEWS',
+      payload: {
+        reviews: runningReviews.slice(),
+        placeName: scrapePlaceName(),
+        ...(aggregate?.googleRating != null && { googleRating: aggregate.googleRating }),
+        ...(aggregate?.googleReviewCount != null && { googleReviewCount: aggregate.googleReviewCount }),
+      },
+    } satisfies MessageType);
     return true;
   }
 
@@ -663,6 +743,11 @@ chrome.runtime.onMessage.addListener((message: MessageType, _sender, sendRespons
       try {
         progressCount = 0;
         shouldStop = false;
+        // A new run owns the partial state; the previous run's reviews must not
+        // be served to an early summary of this one.
+        runningReviews = null;
+        runningMaxReviews = null;
+        runningAggregate = null;
         const result = await scrollAndScrapeReviews(
           message.maxReviews ?? DEFAULT_MAX_REVIEWS,
           message.scrollConfig ?? DEFAULT_SCROLL_CONFIG,

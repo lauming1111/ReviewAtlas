@@ -1,6 +1,7 @@
-import type { ConnectionResult, MessageType, ModelParams, Review, ReviewSettings, ReviewSort, SummaryResult } from './types.js';
-import { SCROLL_CONFIG, POPUP_CONFIG, AI_DEFAULTS, CACHE_CONFIG, ANALYSIS_DEPTHS, LOCAL_PRESETS } from './config.js';
+import type { ConnectionResult, MessageType, ModelParams, Review, ReviewSettings, ReviewSort, StaffMention, SummaryResult } from './types.js';
+import { SCROLL_CONFIG, POPUP_CONFIG, AI_DEFAULTS, CACHE_CONFIG, ANALYSIS_DEPTHS, LOCAL_PRESETS, EARLY_SUMMARY } from './config.js';
 import { encryptApiKey, decryptApiKey } from './crypto.js';
+import { parseReviewDate } from './summarize.js';
 import {
   ON_DEVICE_DETAIL, abortBuiltin, builtinSupported, checkBuiltin, describeBuiltinError,
   startBuiltinSession, summarizeBuiltin,
@@ -61,6 +62,7 @@ function showHomeScreen(name: ScreenName): void {
 function showHomeResult(entry: CacheEntry): void {
   homeResult = entry;
   stopAllStepTimers();
+  setRefining(false);
   if (overlayReturn !== null) { overlayReturn = 'result'; return; }
   renderResult(entry.result, entry.timestamp);
   setScreen('result');
@@ -81,6 +83,7 @@ const DEFAULT_SETTINGS: ReviewSettings = {
   ollamaParams: {},
   customParams: {},
   customSendExtraParams: true,
+  earlySummary: true,
   openaiModel: AI_DEFAULTS.OPENAI_MODEL,
   anthropicModel: AI_DEFAULTS.ANTHROPIC_MODEL,
   geminiModel: AI_DEFAULTS.GEMINI_MODEL,
@@ -317,6 +320,9 @@ function applySettingsToUI(settings: ReviewSettings): void {
   if (countInput) countInput.value = String(settings.reviewCount);
   updateCountFieldCaption(settings.reviewMode);
 
+  const earlyEl = document.querySelector<HTMLInputElement>('#early-summary');
+  if (earlyEl) earlyEl.checked = settings.earlySummary !== false;
+
   // Analysis depth + output language
   document.querySelectorAll<HTMLElement>('#analysis-depth-group .scope-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.value === (settings.analysisDepth ?? AI_DEFAULTS.ANALYSIS_DEPTH));
@@ -423,6 +429,8 @@ function readSettingsFromUI(): ReviewSettings {
     customParams:    readParamsFromUI('custom'),
     customSendExtraParams:
       document.querySelector<HTMLInputElement>('#custom-extra-params')?.checked !== false,
+    earlySummary:
+      document.querySelector<HTMLInputElement>('#early-summary')?.checked !== false,
   };
 }
 
@@ -631,6 +639,8 @@ interface ReviewCacheEntry {
   googleReviewCount?: number;
   /** Ceiling this set was scraped under — a larger request must re-scrape. */
   maxReviews: number;
+  /** True only when the scrape finished on its own; older entries lack it. */
+  complete?: boolean;
   timestamp: number;
 }
 
@@ -643,12 +653,30 @@ const REVIEW_CACHE_KEY  = 'gReviewSummReviewCache';
  * Using only origin + pathname collapsed EVERY google.com/search knowledge
  * panel onto the single key "https://www.google.com/search", so the second
  * business analyzed was served the first business's summary.
+ *
+ * Maps rewrites its pathname as the map pans and when the Overview/Reviews tab
+ * changes: the `/@lat,lng,zoom` viewport segment and the `data=!…` blob change
+ * while the place stays the same, so neither can be part of the key. A Maps URL
+ * can carry several `!1s0x…:0x…` feature ids — the first is a previously opened
+ * place and the LAST one is the place currently on screen. Keying on the place
+ * slug plus that last feature id keeps reopen, panning and tab switches on one
+ * key. Only when both are missing do we fall back to the cleaned pathname.
  */
 function placeKey(url: string, placeName?: string): string {
   try {
     const u = new URL(url);
     // Maps URLs carry the place in the pathname (/maps/place/<name>/@lat,lng…).
-    if (u.pathname.startsWith('/maps')) return `${u.origin}${u.pathname}`;
+    if (u.pathname.startsWith('/maps')) {
+      const slug = u.pathname.match(/\/place\/([^/]+)/)?.[1];
+      const featureId = [...url.matchAll(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/gi)].pop()?.[1];
+      if (slug || featureId) {
+        return `${u.origin}/maps/place/${slug ?? ''}#${featureId ?? ''}`;
+      }
+      const pathname = u.pathname
+        .replace(/\/@[^/]*/g, '')
+        .replace(/\/data=.*$/, '');
+      return `${u.origin}${pathname}`;
+    }
     const q = u.searchParams.get('q');
     if (q) return `${u.origin}${u.pathname}?q=${q}`;
     return placeName ? `${u.origin}${u.pathname}#${placeName}` : `${u.origin}${u.pathname}`;
@@ -754,6 +782,8 @@ async function getCachedReviews(
   const cache = await readStore<ReviewCacheEntry>(REVIEW_CACHE_KEY);
   const entry = prune(cache)[reviewKey(url, sortBy, placeName)];
   if (!entry) return null;
+  // Entries from older builds lack complete and may be partial — ignore them.
+  if (entry.complete !== true) return null;
   // A larger request than the cached set was scraped under must re-scrape.
   if (entry.maxReviews < maxReviews && entry.reviews.length >= entry.maxReviews) return null;
   return entry;
@@ -878,6 +908,43 @@ function sendRuntimeMessage(message: MessageType): Promise<MessageType> {
   });
 }
 
+// ─── Staff mention stats ──────────────────────────────────────────────────────
+
+/**
+ * Compute mention counts and date range for each staff member from the full
+ * collected reviews (text + dates), not from the AI.
+ */
+function attachStaffStats(result: SummaryResult, reviews: Review[]): SummaryResult {
+  const notableStaff = result.notableStaff.map((member) => {
+    const fullName = member.name.trim();
+    const firstWord = fullName.split(/\s+/)[0] ?? '';
+    const letters = (firstWord.match(/\p{L}/gu) ?? []).length;
+    const token = letters >= 3 ? firstWord : fullName;
+    if (!token) return { ...member, mentions: 0 };
+
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu');
+
+    let mentions = 0;
+    let oldestMs: number | undefined;
+    let newestMs: number | undefined;
+    for (const review of reviews) {
+      if (!re.test(review.text ?? '')) continue;
+      mentions++;
+      const ms = parseReviewDate(review.date)?.getTime();
+      if (ms === undefined) continue;
+      if (oldestMs === undefined || ms < oldestMs) oldestMs = ms;
+      if (newestMs === undefined || ms > newestMs) newestMs = ms;
+    }
+    return {
+      ...member,
+      mentions,
+      ...(oldestMs !== undefined && newestMs !== undefined ? { oldestMs, newestMs } : {}),
+    };
+  });
+  return { ...result, notableStaff };
+}
+
 // ─── Render result ────────────────────────────────────────────────────────────
 
 const sentimentLabel: Record<SummaryResult['overallSentiment'], string> = {
@@ -899,6 +966,71 @@ function renderStars(rating: number): string {
   const half  = rating % 1 >= 0.5;
   const empty = 5 - full - (half ? 1 : 0);
   return '★'.repeat(full) + (half ? '½' : '') + '☆'.repeat(empty);
+}
+
+/** Staff chips currently rendered, and which one's detail box is open. */
+let staffItems: StaffMention[] = [];
+let openStaffIndex: number | null = null;
+
+/** Relative age in whole units, largest first: today / days / weeks / months / years. */
+function ago(ms: number): string {
+  const days = Math.floor((Date.now() - ms) / 86400000);
+  if (days < 1) return 'today';
+  if (days < 14) return days === 1 ? '1 day ago' : `${days} days ago`;
+  if (days < 60) {
+    const weeks = Math.floor(days / 7);
+    return weeks === 1 ? '1 week ago' : `${weeks} weeks ago`;
+  }
+  if (days < 365) {
+    const months = Math.floor(days / 30);
+    return months === 1 ? '1 month ago' : `${months} months ago`;
+  }
+  const years = Math.floor(days / 365);
+  return years === 1 ? '1 year ago' : `${years} years ago`;
+}
+
+/** The "Mentioned in N reviews · …" line for one staff member, or '' if none. */
+function staffStatsLine(member: StaffMention): string {
+  const n = member.mentions;
+  if (!n) return '';
+  const noun = n === 1 ? 'review' : 'reviews';
+  if (member.oldestMs !== undefined && member.newestMs !== undefined) {
+    const from = ago(member.oldestMs);
+    const to = ago(member.newestMs);
+    return from !== to
+      ? `Mentioned in ${n} ${noun} · from ${from} to ${to}`
+      : `Mentioned in ${n} ${noun} · ${to}`;
+  }
+  if (member.oldestMs !== undefined || member.newestMs !== undefined) {
+    return `Mentioned in ${n} ${noun} · ${ago((member.newestMs ?? member.oldestMs)!)}`;
+  }
+  return `Mentioned in ${n} ${noun}`;
+}
+
+/** Repaint the open staff detail box and every chip's aria-expanded. */
+function updateStaffDetail(): void {
+  const staffList = $('[data-field="staff"]');
+  if (staffList) {
+    staffList.querySelectorAll<HTMLButtonElement>('.staff-chip').forEach((chip) => {
+      const expanded = openStaffIndex !== null && chip.dataset.staffIndex === String(openStaffIndex);
+      chip.setAttribute('aria-expanded', String(expanded));
+    });
+  }
+
+  const detail = $('[data-field="staff-detail"]');
+  if (!detail) return;
+  const member = openStaffIndex === null ? undefined : staffItems[openStaffIndex];
+  if (!member) {
+    detail.hidden = true;
+    detail.innerHTML = '';
+    return;
+  }
+  const line1 = `<b>${escapeHtml(member.name)}</b>${member.reason ? ` — ${escapeHtml(member.reason)}` : ''}`;
+  const when = staffStatsLine(member);
+  detail.hidden = false;
+  detail.innerHTML =
+    `<div>${line1}</div>` +
+    (when ? `<div class="staff-when">${escapeHtml(when)}</div>` : '');
 }
 
 function renderResult(data: SummaryResult, timestamp?: number): void {
@@ -951,13 +1083,21 @@ function renderResult(data: SummaryResult, timestamp?: number): void {
 
   const staffSection = document.getElementById('staff-section');
   const staffList    = $('[data-field="staff"]');
-  const staff        = data.notableStaff ?? [];
+  const staff: StaffMention[] = ((data.notableStaff as unknown[]) ?? [])
+    .map((s) => (typeof s === 'string' ? { name: s } : s as StaffMention))
+    .filter((s) => s?.name);
+  staffItems = staff;
+  openStaffIndex = staff.length > 0 ? 0 : null;
   if (staffSection) staffSection.hidden = staff.length === 0;
   if (staffList) {
     staffList.innerHTML = staff
-      .map((name) => `<span class="staff-chip">★ ${escapeHtml(name)}</span>`)
+      .map((s, i) =>
+        `<button type="button" class="staff-chip" aria-expanded="${i === openStaffIndex}" data-staff-index="${i}">` +
+        `★ ${escapeHtml(s.name)}${s.mentions ? ` · ${s.mentions}` : ''}</button>`
+      )
       .join('');
   }
+  updateStaffDetail();
 
   if (analyzedAt) {
     analyzedAt.textContent = timestamp ? `Analyzed ${timeAgo(timestamp)}` : '';
@@ -978,13 +1118,41 @@ function renderResult(data: SummaryResult, timestamp?: number): void {
 
 let analysisCancelled = false;
 
+/** Bumped per analysis run; a stale early summary checks it before showing. */
+let analysisRun = 0;
+/** The in-flight early summary; the full summary waits for it to settle. */
+let earlySummaryPromise: Promise<void> | null = null;
+/** True once an early result is on screen for the current run. */
+let earlyShown = false;
+/** True once the run has put its final screen up — result, error or no-reviews. */
+let runSettled = false;
+/**
+ * True once the scrape is over for the current run — no early summary may start
+ * or land after that, the final one is about to.
+ */
+let earlySummaryClosed = false;
+/** True while an early summary is running, so at most one is in flight. */
+let earlyInFlight = false;
+/** Review count of the early summary currently in flight. */
+let earlyInFlightCount = 0;
+/** Collected-review count at which the next early summary starts. */
+let nextEarlyAt: number = EARLY_SUMMARY.CHECKPOINTS[0];
+/** Reviews the shown early summary covered, for the banner's own count. */
+let earlyReviewCount = 0;
+/** Reviews collected so far, from the progress poll. */
+let liveReviewCount = 0;
+/** True once the scrape is done and the full summary is running. */
+let refiningFinal = false;
+
 /** Set by "Analyze anyway", so the provider check asks only once per popup. */
 let providerCheckOverridden = false;
 
 async function cancelAnalysis(): Promise<void> {
   analysisCancelled = true;
   stopProgressPoll();
+  earlySummaryClosed = true;
   stopAllStepTimers();
+  setRefining(false);
   abortBuiltin(); // stops the download wait or the prompt, whichever is running
   try {
     if (currentTabId) {
@@ -1007,13 +1175,54 @@ async function stopGathering(): Promise<void> {
 
 let progressPollInterval: ReturnType<typeof setInterval> | null = null;
 
-function startProgressPoll(tabId: number): void {
+/** First early-summary checkpoint strictly greater than count. */
+function nextEarlyCheckpoint(count: number): number {
+  for (const checkpoint of EARLY_SUMMARY.CHECKPOINTS) {
+    if (checkpoint > count) return checkpoint;
+  }
+  const last = EARLY_SUMMARY.CHECKPOINTS[EARLY_SUMMARY.CHECKPOINTS.length - 1];
+  let next = last + EARLY_SUMMARY.THEN_EVERY;
+  while (next <= count) next += EARLY_SUMMARY.THEN_EVERY;
+  return next;
+}
+
+function startProgressPoll(tabId: number, settings: ReviewSettings, runId: number): void {
   progressPollInterval = setInterval(async () => {
     try {
       const response = await sendTabMessage(tabId, { type: 'GET_PROGRESS' } satisfies MessageType);
-      if (response.type === 'PROGRESS') {
-        const d1 = document.getElementById('step-1-detail');
-        if (d1) d1.textContent = `${response.payload.count.toLocaleString()} reviews found`;
+      // A tick already in flight when the scrape ends resolves after
+      // stopProgressPoll(); without this it would still run the trigger below,
+      // behind the final summary's back. A newer run owns the poll now, too.
+      if (progressPollInterval === null || runId !== analysisRun) return;
+      if (response.type !== 'PROGRESS') return;
+      const { count, target } = response.payload;
+      liveReviewCount = count;
+      const d1 = document.getElementById('step-1-detail');
+      if (d1) d1.textContent = `${count.toLocaleString()} reviews found`;
+      if (earlyShown) updateRefineText();
+
+      // The first reviews are the slowest part of the wait, so a first summary
+      // after 15 is worth it — and later ones on the checkpoint schedule — but
+      // not when the scrape is nearly over.
+      if (
+        settings.earlySummary !== false &&
+        !earlySummaryClosed &&
+        !earlyInFlight &&
+        count >= nextEarlyAt &&
+        (target === undefined || target - count >= EARLY_SUMMARY.MIN_REMAINING)
+      ) {
+        earlyInFlight = true;
+        earlyInFlightCount = count;
+        if (!earlyShown) markEarlyStepActive(count);
+        updateRefineText();
+        nextEarlyAt = nextEarlyCheckpoint(count);
+        earlySummaryPromise = runEarlySummary(runId, settings).finally(() => {
+          if (runId === analysisRun) {
+            earlyInFlight = false;
+            updateRefineText();
+            if (!earlyShown && !earlySummaryClosed) markEarlyStepIdle();
+          }
+        });
       }
     } catch { /* tab not ready yet */ }
   }, POPUP_CONFIG.PROGRESS_POLL_MS);
@@ -1024,6 +1233,115 @@ function stopProgressPoll(): void {
     clearInterval(progressPollInterval);
     progressPollInterval = null;
   }
+}
+
+/**
+ * Summarize the reviews collected so far and put the result on screen while the
+ * scrape carries on. Failures are swallowed: the loading screen is still up and
+ * the full summary is coming anyway.
+ */
+async function runEarlySummary(runId: number, settings: ReviewSettings): Promise<void> {
+  const isCurrent = (): boolean => runId === analysisRun && !analysisCancelled && !runSettled;
+  try {
+    const response = await sendToTab(currentTabId, { type: 'GET_PARTIAL_REVIEWS' } satisfies MessageType);
+    if (!isCurrent() || response.type !== 'PARTIAL_REVIEWS') return;
+
+    const { reviews, placeName, googleRating, googleReviewCount } = response.payload;
+    earlyInFlightCount = reviews.length;
+    updateRefineText();
+    if (reviews.length === 0) return;
+
+    const earlyOnDetail = (text: string): void => {
+      builtinStepDetail = text;
+      if (earlyShown) return;
+      setStepDetail(2, text === ON_DEVICE_DETAIL
+        ? `Writing a first summary of ${reviews.length} reviews on this device…`
+        : text);
+    };
+    const result = await summarizeWith(
+      settings, toPayloadReviews(reviews, settings), placeName, googleRating, googleReviewCount, earlyOnDetail
+    );
+    if (!isCurrent()) return;
+    showEarlyResult(attachStaffStats(result, reviews), reviews.length);
+  } catch (err) {
+    console.warn('[Review Atlas] Early summary failed:', err);
+  }
+}
+
+/**
+ * Put an early summary on screen with the refining banner. The step timers keep
+ * running: the analysis is still going.
+ */
+function showEarlyResult(result: SummaryResult, n: number): void {
+  homeResult = { result, timestamp: Date.now() };
+  const resultBody = $('.result-body');
+  const scrollTop = currentScreen === 'result' ? (resultBody?.scrollTop ?? 0) : 0;
+  earlyShown = true;
+  earlyReviewCount = n;
+  renderResult(result);
+  if (currentScreen === 'result' && resultBody) resultBody.scrollTop = scrollTop;
+  setRefining(true);
+  updateRefineText();
+  if (overlayReturn !== null) { overlayReturn = 'result'; return; }
+  setScreen('result');
+}
+
+/**
+ * Show or hide the "collecting more" banner. It takes the footer's place while
+ * up: the footer (with Re-analyze, Fresh and Settings) is hidden so a second
+ * run cannot start mid-collection, and returns when refining ends.
+ */
+function setRefining(on: boolean): void {
+  if (!on) refiningFinal = false;
+  const banner = document.getElementById('refine-banner');
+  const footer = document.querySelector<HTMLElement>('.result-screen .footer');
+  if (banner) banner.hidden = !on;
+  if (footer) footer.hidden = on;
+  if (on) updateRefineText();
+}
+
+/** The banner's text and Finish-now button for the phase the run is in. */
+function updateRefineText(): void {
+  const title = document.getElementById('refine-title');
+  const sub = document.getElementById('refine-sub');
+  if (title && sub) {
+    if (refiningFinal) {
+      title.textContent = `All ${liveReviewCount.toLocaleString()} reviews collected`;
+      sub.textContent = 'Writing the full summary…';
+    } else if (earlyInFlight) {
+      title.textContent = `Updating the summary with ${earlyInFlightCount.toLocaleString()} reviews…`;
+      sub.textContent = `Still collecting reviews · ${liveReviewCount.toLocaleString()} found so far`;
+    } else {
+      title.textContent = 'Still collecting reviews…';
+      sub.textContent = `This summary covers ${earlyReviewCount.toLocaleString()} reviews · ${liveReviewCount.toLocaleString()} found so far · it updates as more load`;
+    }
+  }
+  const stopBtn = document.getElementById('refine-stop-btn');
+  if (stopBtn) stopBtn.hidden = refiningFinal;
+}
+
+/** The scrape is done and the full summary is running: drop "Finish now". */
+function setRefiningFinal(total: number): void {
+  refiningFinal = true;
+  liveReviewCount = total;
+  updateRefineText();
+}
+
+/**
+ * Report a failure on top of an early result instead of replacing it with the
+ * error screen — the user already has a usable, if smaller, summary. Returns
+ * false when no current early result is on screen, so the caller uses showError.
+ */
+function reportWhileEarly(runId: number, message: string): boolean {
+  if (!earlyShown || runId !== analysisRun) return false;
+  setRefining(false);
+  runSettled = true;
+  const warnEl = document.getElementById('result-warning');
+  if (warnEl) {
+    warnEl.textContent = `Couldn't update with all reviews: ${message}`;
+    warnEl.hidden = false;
+  }
+  return true;
 }
 
 // ─── Loading steps ────────────────────────────────────────────────────────────
@@ -1038,6 +1356,7 @@ function formatElapsed(ms: number): string {
 }
 
 function startStepTimer(step: 1 | 2): void {
+  clearInterval(stepIntervals[step]);
   stepStartTimes[step] = Date.now();
   const el = document.getElementById(`step-${step}-time`);
   if (el) el.textContent = '0s';
@@ -1105,6 +1424,24 @@ function setLoadingStep(step: 1 | 2, detail?: string): void {
     if (summarizeNowBtn) summarizeNowBtn.hidden = true;
     startStepTimer(2);
   }
+}
+
+function markEarlyStepActive(count: number): void {
+  const s2 = document.getElementById('step-2');
+  s2?.classList.remove('step-pending');
+  s2?.classList.add('step-active');
+  setStepDetail(2, `Writing a first summary of ${count} reviews…`);
+  startStepTimer(2);
+}
+
+function markEarlyStepIdle(): void {
+  const s2 = document.getElementById('step-2');
+  s2?.classList.remove('step-active');
+  s2?.classList.add('step-pending');
+  stopStepTimer(2);
+  const timeEl = document.getElementById('step-2-time');
+  if (timeEl) timeEl.textContent = '';
+  setStepDetail(2, builtinStepDetail ?? 'Waiting…');
 }
 
 // ─── Info screen ──────────────────────────────────────────────────────────────
@@ -1196,8 +1533,63 @@ async function showHome(): Promise<void> {
 
 // ─── Analyze ──────────────────────────────────────────────────────────────────
 
+/**
+ * Only rating and text ever reach the model. author is used solely for
+ * scrape-time dedup and date only by the time-window scopes, so both are
+ * dropped before crossing the message boundary.
+ */
+function toPayloadReviews(reviews: Review[], settings: ReviewSettings): Review[] {
+  const needsDate = settings.reviewMode !== 'all' && settings.reviewMode !== 'recent';
+  return reviews.map((r) => ({
+    author: '',
+    rating: r.rating,
+    text: r.text,
+    ...(needsDate && r.date !== undefined ? { date: r.date } : {}),
+  }));
+}
+
+/**
+ * One summary for one review set, through whichever path the provider needs.
+ * Throws on failure so the early and final callers can decide what a failure
+ * means for the screen — the early one just gives up.
+ */
+async function summarizeWith(
+  settings: ReviewSettings,
+  reviews: Review[],
+  placeName: string,
+  googleRating: number | undefined,
+  googleReviewCount: number | undefined,
+  onDetail: (text: string) => void = setBuiltinDetail
+): Promise<SummaryResult> {
+  if (settings.aiProvider === 'builtin') {
+    // Runs here, not in the background worker: the Prompt API is window-only.
+    return summarizeBuiltin(reviews, placeName, settings, googleRating, googleReviewCount, onDetail);
+  }
+
+  const summaryResponse = await sendRuntimeMessage({
+    type: 'SUMMARIZE',
+    payload: { reviews, placeName, settings, googleRating, googleReviewCount },
+  } satisfies MessageType);
+
+  if (summaryResponse.type === 'ERROR') throw new Error(summaryResponse.payload);
+  if (summaryResponse.type !== 'SUMMARY_RESULT') throw new Error('Unexpected response while summarizing.');
+  return summaryResponse.payload;
+}
+
 async function runAnalyze(forceFresh = false): Promise<void> {
+  const runId = ++analysisRun;
   analysisCancelled = false;
+  // A previous run's early work must not land on this one's screens.
+  earlyShown = false;
+  runSettled = false;
+  earlySummaryClosed = false;
+  earlyInFlight = false;
+  earlyInFlightCount = 0;
+  nextEarlyAt = EARLY_SUMMARY.CHECKPOINTS[0];
+  earlySummaryPromise = null;
+  earlyReviewCount = 0;
+  liveReviewCount = 0;
+  setRefining(false);
   // Always started by the user — including from Settings or a history entry.
   overlayReturn = null;
   setScreen('loading');
@@ -1238,6 +1630,7 @@ async function runAnalyze(forceFresh = false): Promise<void> {
   let placeName: string;
   let googleRating: number | undefined;
   let googleReviewCount: number | undefined;
+  let complete: boolean;
 
   // Scrolling is the expensive half. Reuse a cached review set when one exists
   // so re-analyze and provider switches only pay for the AI call.
@@ -1291,7 +1684,7 @@ async function runAnalyze(forceFresh = false): Promise<void> {
       if (summarizeNow) summarizeNow.hidden = false;
     }
 
-    startProgressPoll(currentTabId);
+    startProgressPoll(currentTabId, settings, runId);
 
     let reviewsResponse: MessageType;
     try {
@@ -1309,80 +1702,87 @@ async function runAnalyze(forceFresh = false): Promise<void> {
       } satisfies MessageType);
     } catch (err) {
       stopProgressPoll();
+      earlySummaryClosed = true;
       console.error('[Review Atlas] Message error:', err);
       showError(`Extension error: ${err}. Make sure you're on Google Maps (google.com/maps) and the page has fully loaded.`);
       return;
     }
 
     stopProgressPoll();
+    earlySummaryClosed = true;
 
     if (analysisCancelled) return;
-    if (reviewsResponse.type === 'NO_REVIEWS') { showHomeScreen('no-reviews'); return; }
-    if (reviewsResponse.type === 'ERROR')      { showError(reviewsResponse.payload); return; }
+    if (reviewsResponse.type === 'NO_REVIEWS') {
+      // An early result is already on screen; keep it and say why it stands.
+      if (!reportWhileEarly(runId, 'no reviews were found')) {
+        runSettled = true;
+        showHomeScreen('no-reviews');
+      }
+      return;
+    }
+    if (reviewsResponse.type === 'ERROR') {
+      if (!reportWhileEarly(runId, reviewsResponse.payload)) showError(reviewsResponse.payload);
+      return;
+    }
     if (reviewsResponse.type !== 'REVIEWS_DATA') {
       showError('Unexpected response while gathering reviews.');
       return;
     }
 
-    ({ reviews, placeName, googleRating, googleReviewCount } = reviewsResponse.payload);
+    ({ reviews, placeName, googleRating, googleReviewCount, complete } = reviewsResponse.payload);
     console.log(`[Review Atlas] Got ${reviews.length} reviews, Google rating: ${googleRating ?? 'n/a'}`);
     setLoadingStep(2, `${reviews.length.toLocaleString()} reviews collected`);
 
-    await setCachedReviews(currentTabUrl, sortBy, {
-      reviews, placeName, googleRating, googleReviewCount, maxReviews, timestamp: Date.now(),
-    });
+    if (complete) {
+      await setCachedReviews(currentTabUrl, sortBy, {
+        reviews, placeName, googleRating, googleReviewCount, maxReviews, complete: true, timestamp: Date.now(),
+      });
+    } else {
+      console.log('[Review Atlas] Stopped early — review set not cached');
+    }
   }
 
   currentPlaceName = placeName;
+  const payloadReviews = toPayloadReviews(reviews, settings);
 
-  // Only rating and text ever reach the model. author is used solely for
-  // scrape-time dedup and date only by the time-window scopes, so both are
-  // dropped before crossing the message boundary.
-  const needsDate = settings.reviewMode !== 'all' && settings.reviewMode !== 'recent';
-  const payloadReviews: Review[] = reviews.map((r) => ({
-    author: '',
-    rating: r.rating,
-    text: r.text,
-    ...(needsDate && r.date !== undefined ? { date: r.date } : {}),
-  }));
+  // Only one session at a time on the built-in model, so the early summary must
+  // settle first — normally it already has, the scrape outlasts it.
+  const pendingEarly = earlySummaryPromise;
+  await pendingEarly?.catch(() => {});
+  if (analysisCancelled) return;
+  if (earlyShown) setRefiningFinal(reviews.length);
 
   let result: SummaryResult;
   if (settings.aiProvider === 'builtin') {
-    // Runs here, not in the background worker: the Prompt API is window-only.
     try {
-      result = await summarizeBuiltin(
-        payloadReviews, placeName, settings, googleRating, googleReviewCount, setBuiltinDetail
-      );
+      result = await summarizeWith(settings, payloadReviews, placeName, googleRating, googleReviewCount);
     } catch (err) {
       if (analysisCancelled) return;
       // A bare abort means a newer analysis replaced this one; that run reports.
       if ((err as { name?: string } | undefined)?.name === 'AbortError') return;
       console.error('[Review Atlas] Built-in model error:', err);
-      showError(describeBuiltinError(err));
+      const message = describeBuiltinError(err);
+      if (!reportWhileEarly(runId, message)) showError(message);
       return;
     }
   } else {
-    let summaryResponse: MessageType;
     try {
-      summaryResponse = await sendRuntimeMessage({
-        type: 'SUMMARIZE',
-        payload: { reviews: payloadReviews, placeName, settings, googleRating, googleReviewCount },
-      } satisfies MessageType);
+      result = await summarizeWith(settings, payloadReviews, placeName, googleRating, googleReviewCount);
     } catch (err) {
       console.error('[Review Atlas] Background error:', err);
-      showError(`Failed to summarize: ${err}`);
+      // summarizeWith puts the provider's own message in Error; messaging
+      // failures still reject with their string, as before.
+      const message = err instanceof Error ? err.message : `Failed to summarize: ${err}`;
+      if (!reportWhileEarly(runId, message)) showError(message);
       return;
     }
-
-    if (analysisCancelled) return;
-    if (summaryResponse.type === 'ERROR') { showError(summaryResponse.payload); return; }
-    if (summaryResponse.type !== 'SUMMARY_RESULT') return;
-    result = summaryResponse.payload;
   }
 
   if (analysisCancelled) return;
+  result = attachStaffStats(result, reviews);
   const timestamp = Date.now();
   await setCachedResult(currentTabUrl, settings, result);
+  runSettled = true;
   showHomeResult({ result, timestamp });
 }
 
@@ -1390,6 +1790,8 @@ function showError(message: string, opts?: { allowAnyway?: boolean }): void {
   // Leaving them running kept an interval alive behind the error screen, and
   // the next analysis would overwrite its handle without clearing it.
   stopAllStepTimers();
+  setRefining(false);
+  runSettled = true;
   const errEl = $('[data-field="error-message"]');
   if (errEl) errEl.textContent = message;
   const anywayBtn = $('[data-action="analyze-anyway"]');
@@ -1580,6 +1982,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('[data-action="fresh-scrape"]')?.addEventListener('click', () => runAnalyze(true));
   $('[data-action="open-settings"]')?.addEventListener('click', () => openSettings());
 
+  // Staff chips: one delegated listener toggles which person's reason is open.
+  $('[data-field="staff"]')?.addEventListener('click', (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLElement>('.staff-chip');
+    if (!chip) return;
+    const idx = Number(chip.dataset.staffIndex);
+    if (!Number.isInteger(idx)) return;
+    openStaffIndex = openStaffIndex === idx ? null : idx;
+    updateStaffDetail();
+  });
+
   // Settings
   $('[data-action="save-settings"]')?.addEventListener('click', async () => {
     const newSettings = readSettingsFromUI();
@@ -1593,9 +2005,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const newSettings = readSettingsFromUI();
     await ensureSettingsPermissions(newSettings);
     await saveSettings(newSettings);
-    // A running analysis carries on. Otherwise the new settings may select a
-    // different cached summary, so re-pick the home screen — without the tab.
-    if (overlayReturn === 'loading') { closeOverlay(); return; }
+    // A running analysis carries on. Likewise an early result still on screen:
+    // it belongs to that run, and showHome() would leave it. Otherwise the new
+    // settings may select a different cached summary, so re-pick the home
+    // screen — without the tab.
+    if (overlayReturn === 'loading' || (overlayReturn === 'result' && earlyShown && !runSettled)) {
+      closeOverlay();
+      return;
+    }
     overlayReturn = null;
     await showHome();
   });
@@ -1606,6 +2023,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Loading controls
   document.getElementById('summarize-now-btn')?.addEventListener('click', () => stopGathering());
   document.getElementById('cancel-btn')?.addEventListener('click', () => cancelAnalysis());
+  // Same stop the loading screen offers, from the early result's banner.
+  document.getElementById('refine-stop-btn')?.addEventListener('click', () => stopGathering());
 
   // Wrong-page screen
   $('[data-action="open-maps"]')?.addEventListener('click', () => {
