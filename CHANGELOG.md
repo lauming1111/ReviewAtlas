@@ -11,6 +11,23 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.7.0] — 2026-12-15
+
+### Added
+- **A first summary within seconds, refined while reviews load.** Collecting reviews is paced by Google Maps, which hands them out about ten at a time, so a busy place takes minutes. You no longer wait for all of them: after the first 15 reviews the popup shows a summary, and refreshes it at 100, 175, 250, 500, 750 and 1,000 reviews, then every 300 more. A bar at the bottom says what is happening — "Updating the summary with 439 reviews…", "Still collecting reviews · 528 found so far" — and **Finish now** stops collecting and writes the full summary from what was found. When collection ends, the full summary replaces the early one, and only the full one is saved. Each refresh is one more request to your AI provider: with an API key, a 1,000-review place costs about 8 requests instead of 1. The same review text goes to the same provider as before. Turn it off in Settings → Review scope → **Early summary while collecting**
+- **Frequently mentioned staff now say why, and over how long.** Each name is a button showing how many reviews mention that person; click it to see what reviewers say about them and when ("Mentioned in 12 reviews · from 2 years ago to 3 months ago"). The reason is written by the AI; the count and dates are counted from every collected review, not only the ones the AI read. Summaries saved by an earlier version show names only until you analyze again
+
+### Changed
+- **The loading screen shows the AI at work.** While the first summary is being written, *AI processing* lights up beside *Gathering data*, with its own timer and "Writing a first summary of 15 reviews…", instead of looking idle
+
+### Fixed
+- **An analysis stopped after about 10 reviews when started from the Overview tab.** Overview shows a few review snippets that look like the review list, so the extension took the Reviews tab to be open already, then kept scrolling a panel Google Maps had replaced. It now switches to the Reviews tab first, and follows the list if Maps swaps it out
+- **Reopening the popup offered Analyze Reviews again instead of the finished summary.** Summaries were saved under the page's full address, which Google Maps rewrites whenever the map moves or you switch between Overview and Reviews. They are now saved under the place itself. Summaries saved by earlier versions are not found once — analyze again
+- **A cut-short collection was reused as if it were complete.** After **Summarize Now**, or a collection that stopped early, Re-analyze reused that partial set of reviews for 24 hours. Only collections that finish on their own are kept now; sets saved by earlier versions are collected again once
+- **"a month ago", "a year ago" and "an hour ago" were not read as dates.** Google Maps writes those for many reviews, and the time-range scopes kept them as undated — so the **1 Month** scope could include a review from a year ago
+
+---
+
 ## [1.6.0] — 2026-11-17
 
 ### Added
