@@ -7,7 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.7.1] — 2026-12-16
 
 ### Added
 - **The uninstall survey page now counts that it was opened, anonymously.** Opening it once records only the extension version, a rough install-age range, whether a summary ever worked and the day. Server-side failures are counted the same way, so a broken page shows up instead of vanishing, and nothing on screen changes

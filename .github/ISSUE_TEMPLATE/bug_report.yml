@@ -38,7 +38,7 @@ body:
     attributes:
       label: Extension version
       description: Shown in the popup header, next to the name.
-      placeholder: "1.7.0"
+      placeholder: "1.7.1"
     validations:
       required: true
 
